@@ -2297,6 +2297,7 @@ async fn routing_log_prefers_canonical_and_preserves_legacy_fallback() -> TestRe
         .uri("/v1/chat/completions")
         .header("content-type", "application/json")
         .header("x-switchyard-session-id", "canonical-session")
+        .header("x-switchyard-cache-key", "fleet-room/nancy")
         .header("proxy_x_session_id", "legacy-session")
         .body(Body::from(serde_json::to_vec(&json!({
             "model": ROUTE_MODEL,
@@ -2318,6 +2319,8 @@ async fn routing_log_prefers_canonical_and_preserves_legacy_fallback() -> TestRe
     assert_eq!(stats["total_prompt_tokens"], 10);
     assert_eq!(stats["total_cached_tokens"], 7);
     assert_eq!(stats["models"]["model/a"]["completion_tokens"], 2);
+    assert_eq!(stats["cache_keys"]["fleet-room/nancy"]["calls"], 1);
+    assert_eq!(stats["cache_keys"]["fleet-room/nancy"]["cached_tokens"], 7);
 
     let legacy = send(
         &app,
@@ -2355,6 +2358,7 @@ async fn routing_log_prefers_canonical_and_preserves_legacy_fallback() -> TestRe
     let first: Value =
         serde_json::from_str(records.lines().next().ok_or("routing log was empty")?)?;
     assert_eq!(first["session_id"], "canonical-session");
+    assert_eq!(first["cache_key"], "fleet-room/nancy");
     assert!(
         first["ts"]
             .as_str()

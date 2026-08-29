@@ -18,6 +18,7 @@ use crate::usage_metrics::token_usage;
 use crate::{ServerError, ServerResult};
 
 const LEGACY_SESSION_ID_HEADER: &str = "proxy_x_session_id";
+const CACHE_KEY_HEADER: &str = "x-switchyard-cache-key";
 const TASK_HEADER: &str = "x-switchyard-intake-task";
 const TRIAL_ID_HEADER: &str = "x-switchyard-trial-id";
 
@@ -54,6 +55,7 @@ impl RoutingLog {
             task: context.task.map(Cow::Owned),
             trial_id: context.trial_id.map(Cow::Owned),
             session_id: context.session_id.map(Cow::Owned),
+            cache_key: context.cache_key.map(Cow::Owned),
             model: model.into(),
             tier: tier.unwrap_or("").into(),
             prompt_tokens: usage.prompt_tokens,
@@ -101,6 +103,7 @@ pub(crate) struct RoutingLogContext {
     task: Option<String>,
     trial_id: Option<String>,
     session_id: Option<String>,
+    cache_key: Option<String>,
 }
 
 impl RoutingLogContext {
@@ -119,6 +122,9 @@ impl RoutingLogContext {
                     .and_then(|headers| nonempty_header(headers, LEGACY_SESSION_ID_HEADER))
                     .map(str::to_string)
             }),
+            cache_key: headers
+                .and_then(|headers| nonempty_header(headers, CACHE_KEY_HEADER))
+                .map(str::to_string),
         }
     }
 }
@@ -136,6 +142,8 @@ struct RoutingRecord<'a> {
     trial_id: Option<Cow<'a, str>>,
     #[serde(borrow)]
     session_id: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    cache_key: Option<Cow<'a, str>>,
     model: Cow<'a, str>,
     tier: Cow<'a, str>,
     prompt_tokens: u64,
@@ -156,10 +164,20 @@ pub(crate) struct SessionStatsSnapshot {
     total_cache_creation_tokens: u64,
     total_completion_tokens: u64,
     models: BTreeMap<ModelId, SessionModelStats>,
+    cache_keys: BTreeMap<String, SessionCacheKeyStats>,
 }
 
 #[derive(Default, Serialize)]
 struct SessionModelStats {
+    calls: u64,
+    prompt_tokens: u64,
+    cached_tokens: u64,
+    cache_creation_tokens: u64,
+    completion_tokens: u64,
+}
+
+#[derive(Default, Serialize)]
+struct SessionCacheKeyStats {
     calls: u64,
     prompt_tokens: u64,
     cached_tokens: u64,
@@ -177,6 +195,7 @@ impl SessionStatsSnapshot {
             total_cache_creation_tokens: 0,
             total_completion_tokens: 0,
             models: BTreeMap::new(),
+            cache_keys: BTreeMap::new(),
         }
     }
 
@@ -198,6 +217,19 @@ impl SessionStatsSnapshot {
         stats.completion_tokens = stats
             .completion_tokens
             .saturating_add(record.completion_tokens);
+
+        if let Some(cache_key) = record.cache_key.as_deref() {
+            let stats = self.cache_keys.entry(cache_key.to_string()).or_default();
+            stats.calls = stats.calls.saturating_add(1);
+            stats.prompt_tokens = stats.prompt_tokens.saturating_add(record.prompt_tokens);
+            stats.cached_tokens = stats.cached_tokens.saturating_add(record.cached_tokens);
+            stats.cache_creation_tokens = stats
+                .cache_creation_tokens
+                .saturating_add(record.cache_creation_tokens);
+            stats.completion_tokens = stats
+                .completion_tokens
+                .saturating_add(record.completion_tokens);
+        }
     }
 
     /// Session totals are exactly the sum of the per-model stats, so they are

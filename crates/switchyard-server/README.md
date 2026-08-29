@@ -96,8 +96,9 @@ Streaming responses are recorded after the stream drains. When enabled,
 `GET /v1/routing/session-stats?session_id=ID` rescans the durable log and returns call and token
 totals for that normalized session ID, normally supplied as `x-switchyard-session-id`, grouped by
 served model. The legacy `proxy_x_session_id` remains a fallback when no normalized session ID is
-present. The endpoint returns `404` when the session has no records and is not registered when
-routing logging is disabled.
+present. Supplying `x-switchyard-cache-key` records an application-defined prompt/cache scope and
+adds a `cache_keys` grouping to the session stats response. The endpoint returns `404` when the
+session has no records and is not registered when routing logging is disabled.
 
 An `llm_classifier` route sends each task to `classifier_target` for a capability verdict, then
 routes to `weak_target` or `strong_target`. Beyond the three targets it accepts these keys; only
