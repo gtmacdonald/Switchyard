@@ -20,6 +20,19 @@ deployer:
 - LiteLLM YAML defines the public model group, candidate models, credentials, and provider options.
 - Switchyard TOML selects the algorithm and all of its supported routing parameters.
 
+Each checked-in `litellm.yaml` starts with
+`# switchyard-config-format: litellm-profile-yaml-v1`. The marker is deliberately a YAML
+comment so LiteLLM ignores it, while Switchyard's tests can still read the raw file and catch
+format drift before a profile is shipped.
+
+Existing profile files can be stamped or checked with the bundled migrator:
+
+```bash
+python3 scripts/migrate_profile_yaml_format.py --check
+python3 scripts/migrate_profile_yaml_format.py --dry-run
+python3 scripts/migrate_profile_yaml_format.py
+```
+
 The checked-in profiles use two OpenRouter models as demonstration values. Those model IDs are not
 built into `switchyard_litellm` and can be replaced without changing package source.
 
@@ -35,6 +48,7 @@ litellm/
 │       ├── stage/{litellm.yaml,switchyard.toml}
 │       └── random/{litellm.yaml,switchyard.toml}
 ├── examples/python_router.py
+├── scripts/migrate_profile_yaml_format.py
 ├── src/switchyard_litellm/
 │   ├── configuration/
 │   └── plugins/
@@ -160,6 +174,7 @@ profiles/my-profile/
 The LiteLLM YAML registers the environment-configured plugin object:
 
 ```yaml
+# switchyard-config-format: litellm-profile-yaml-v1
 model_list:
   - model_name: switchyard
     litellm_params:

@@ -1,3 +1,4 @@
+# switchyard-config-format: litellm-profile-yaml-v1
 model_list:
   - model_name: switchyard
     litellm_params:

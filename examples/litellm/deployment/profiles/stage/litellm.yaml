@@ -1,3 +1,4 @@
+# switchyard-config-format: litellm-profile-yaml-v1
 model_list:
   # Stage roles follow declaration order: capable first, efficient second.
   - model_name: switchyard
