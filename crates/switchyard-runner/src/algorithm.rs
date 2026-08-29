@@ -154,6 +154,8 @@ pub struct LlmClassifierRouteConfig {
     pub threshold_step: Option<f64>,
     /// How often the judge runs: every request, once per user turn, or once per session.
     pub classify_trigger: ClassifyTrigger,
+    /// Deprecated compatibility spelling for `classify_trigger = "new_session"`.
+    pub session_affinity: Option<bool>,
     /// Reuses the session's target by hashing the first user message when no
     /// session ID is available. Needs `classify_trigger = "new_session"`.
     pub message_hash_fallback: bool,
@@ -532,6 +534,7 @@ impl LlmClassifierRouteConfig {
             base_threshold,
             threshold_step,
             classify_trigger,
+            session_affinity,
             message_hash_fallback,
             recent_turn_window,
             prompt,
@@ -549,6 +552,8 @@ impl LlmClassifierRouteConfig {
             (None, true) => ClassifierMode::Escalation,
             (None, false) => ClassifierMode::Capability,
         };
+        let classify_trigger =
+            effective_classify_trigger(route_name, *classify_trigger, *session_affinity)?;
 
         match selected_mode {
             ClassifierMode::Capability => {
@@ -585,7 +590,7 @@ impl LlmClassifierRouteConfig {
                             base_threshold,
                         )?,
                         threshold_step: threshold_step.unwrap_or_default(),
-                        classify_trigger: *classify_trigger,
+                        classify_trigger,
                         message_hash_fallback: *message_hash_fallback,
                         recent_turn_window: *recent_turn_window,
                         prompt: prompt.clone(),
@@ -603,7 +608,7 @@ impl LlmClassifierRouteConfig {
                     response_schema,
                     policy,
                 )?;
-                if *classify_trigger != ClassifyTrigger::EveryRequest {
+                if classify_trigger != ClassifyTrigger::EveryRequest {
                     return Err(AlgorithmConfigError::new(format!(
                         "llm_classifier route {route_name} mode escalation cannot use classify_trigger"
                     )));
@@ -665,7 +670,7 @@ impl LlmClassifierRouteConfig {
                             response_schema,
                         )?,
                         policy: required_classifier_field(route_name, "policy", policy)?,
-                        classify_trigger: *classify_trigger,
+                        classify_trigger,
                         message_hash_fallback: *message_hash_fallback,
                         recent_turn_window: *recent_turn_window,
                         max_output_tokens: *max_output_tokens,
@@ -673,6 +678,22 @@ impl LlmClassifierRouteConfig {
                 ))
             }
         }
+    }
+}
+
+fn effective_classify_trigger(
+    route_name: &str,
+    classify_trigger: ClassifyTrigger,
+    session_affinity: Option<bool>,
+) -> AlgorithmResult<ClassifyTrigger> {
+    match (session_affinity, classify_trigger) {
+        (Some(true), ClassifyTrigger::EveryRequest | ClassifyTrigger::NewSession) => {
+            Ok(ClassifyTrigger::NewSession)
+        }
+        (Some(true), ClassifyTrigger::UserTurn) => Err(AlgorithmConfigError::new(format!(
+            "llm_classifier route {route_name} cannot combine session_affinity = true with classify_trigger = user_turn"
+        ))),
+        _ => Ok(classify_trigger),
     }
 }
 

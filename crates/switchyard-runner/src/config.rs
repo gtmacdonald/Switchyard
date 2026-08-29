@@ -980,6 +980,13 @@ classifier_magic = true
                 "message_hash_fallback requires classify_trigger = new_session",
             ),
             (
+                VALID_CONFIG.replace(
+                    "base_threshold = 0.5",
+                    "base_threshold = 0.5\nsession_affinity = true\nclassify_trigger = \"user_turn\"",
+                ),
+                "cannot combine session_affinity = true with classify_trigger = user_turn",
+            ),
+            (
                 with_subagent_llm_classifier(
                     VALID_CONFIG,
                     "passthrough",
@@ -1120,6 +1127,22 @@ target = "azure"
         let configured = VALID_CONFIG.replace(
             "base_threshold = 0.5",
             "base_threshold = 0.25\nthreshold_step = 0.1\nclassify_trigger = \"new_session\"\nmessage_hash_fallback = true",
+        );
+        runner_from_toml(&configured)?;
+        Ok(())
+    }
+
+    #[test]
+    fn accepts_legacy_session_affinity_field() -> RunnerResult<()> {
+        let configured = VALID_CONFIG.replace(
+            "base_threshold = 0.5",
+            "base_threshold = 0.5\nsession_affinity = false",
+        );
+        runner_from_toml(&configured)?;
+
+        let configured = VALID_CONFIG.replace(
+            "base_threshold = 0.5",
+            "base_threshold = 0.5\nsession_affinity = true\nmessage_hash_fallback = true",
         );
         runner_from_toml(&configured)?;
         Ok(())
