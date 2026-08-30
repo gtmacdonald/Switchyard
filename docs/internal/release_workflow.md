@@ -7,6 +7,7 @@ Switchyard currently follows the OSS-style NeMo path for GitHub builds:
 - regular CI runs tests, linting, type checks, Rust checks, and slim-install smoke checks;
 - manual dev builds create one Linux x86_64 wheel as a one-day GitHub Actions artifact;
 - manual dev matrix builds create the full sdist and wheel set as GitHub Actions artifacts;
+- server binary builds create platform archives, checksums, and optional detached signatures;
 - root `vMAJOR.MINOR.PATCH` tags run the complete release validation and wheel matrix;
 - public PyPI, crates.io, and GitHub publishing happens only from approved
   `vMAJOR.MINOR.PATCH` tag releases.
@@ -58,6 +59,47 @@ This path stamps the requested `.dev` version, runs the release checks, builds t
 full abi3 wheel matrix, and uploads the distributions as GitHub Actions artifacts. It does not
 publish anything to PyPI.
 
+## Server Binary Artifacts
+
+Use `.github/workflows/server-binaries.yml` to build student-installable `switchyard-server`
+archives. The workflow runs for relevant pull requests, pushes to `main`, manual dispatches, and
+root `vMAJOR.MINOR.PATCH` tags.
+
+The build matrix emits:
+
+| Label | Rust target |
+|---|---|
+| `linux-x86_64` | `x86_64-unknown-linux-gnu` |
+| `linux-aarch64` | `aarch64-unknown-linux-gnu` |
+| `macos-x86_64` | `x86_64-apple-darwin` |
+| `macos-arm64` | `aarch64-apple-darwin` |
+| `windows-x86_64` | `x86_64-pc-windows-msvc` |
+| `windows-arm64` | `aarch64-pc-windows-msvc` |
+
+Each archive contains the built `switchyard-server` executable, repository `LICENSE` and `NOTICE`,
+the root README, the server README, the server configuration guide, and a small `BUILDINFO.txt`.
+Non-Windows targets are packaged as `.tar.gz`; Windows targets are packaged as `.zip`.
+
+Tag runs also generate `SHA256SUMS`, optional `.asc` detached signatures, and attach the binary
+assets to the matching GitHub Release. Branch and pull-request runs upload the same files as
+GitHub Actions artifacts without publishing them.
+
+Configure these repository secrets to enable optional signing:
+
+| Secret | Purpose |
+|---|---|
+| `MACOS_CODESIGN_CERT_P12_BASE64` | Base64-encoded Developer ID Application `.p12` certificate |
+| `MACOS_CODESIGN_CERT_PASSWORD` | Password for the macOS signing certificate |
+| `MACOS_CODESIGN_IDENTITY` | Codesigning identity, for example `Developer ID Application: ...` |
+| `MACOS_CODESIGN_KEYCHAIN_PASSWORD` | Temporary keychain password used on the runner |
+| `WINDOWS_CODESIGN_PFX_BASE64` | Base64-encoded Authenticode `.pfx` certificate |
+| `WINDOWS_CODESIGN_PFX_PASSWORD` | Password for the Windows signing certificate |
+| `GPG_PRIVATE_KEY` | ASCII-armored private key for detached artifact signatures |
+| `GPG_PASSPHRASE` | Passphrase for `GPG_PRIVATE_KEY` |
+
+If a signing secret is absent, the workflow still builds archives and checksums but skips that
+signing lane.
+
 ## Official Release Build
 
 Create a root `vMAJOR.MINOR.PATCH` tag only when a real release has been approved. Tag pushes run:
@@ -67,6 +109,7 @@ Create a root `vMAJOR.MINOR.PATCH` tag only when a real release has been approve
 - source distribution build;
 - full abi3 wheel matrix for Linux x86_64, Linux aarch64, macOS x86_64, macOS arm64,
   Windows x86_64, and Windows arm64;
+- `switchyard-server` binary archives for the same platform families;
 - native wheel smoke installs where the runner can execute the artifact.
 
 The workflow rejects release tags that do not exactly match `pyproject.toml`'s package version. For

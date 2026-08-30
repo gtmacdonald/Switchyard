@@ -1,0 +1,249 @@
+name: Build switchyard-server binaries
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/server-binaries.yml"
+      - ".cargo/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "crates/**"
+      - "rust-toolchain.toml"
+      - "scripts/release/package_server_binary.py"
+      - "tests/test_release_server_binary.py"
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+      - "!v*-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux-x86_64
+            os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            exe_suffix: ""
+          - label: linux-aarch64
+            os: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            exe_suffix: ""
+          - label: macos-x86_64
+            os: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            exe_suffix: ""
+          - label: macos-arm64
+            os: macos-14
+            rust_target: aarch64-apple-darwin
+            exe_suffix: ""
+          - label: windows-x86_64
+            os: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            exe_suffix: ".exe"
+          - label: windows-arm64
+            os: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+            exe_suffix: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Rust target
+        shell: bash
+        run: rustup target add "${{ matrix.rust_target }}"
+      - name: Build switchyard-server
+        shell: bash
+        run: |
+          cargo build \
+            --release \
+            --locked \
+            --package switchyard-server \
+            --target "${{ matrix.rust_target }}"
+      - name: Smoke binary
+        shell: bash
+        run: |
+          "target/${{ matrix.rust_target }}/release/switchyard-server${{ matrix.exe_suffix }}" \
+            --version
+      - name: Codesign macOS binary
+        if: runner.os == 'macOS'
+        env:
+          BINARY_PATH: target/${{ matrix.rust_target }}/release/switchyard-server
+          MACOS_CODESIGN_CERT_P12_BASE64: ${{ secrets.MACOS_CODESIGN_CERT_P12_BASE64 }}
+          MACOS_CODESIGN_CERT_PASSWORD: ${{ secrets.MACOS_CODESIGN_CERT_PASSWORD }}
+          MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
+          MACOS_CODESIGN_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_CODESIGN_KEYCHAIN_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${MACOS_CODESIGN_CERT_P12_BASE64}" ]]; then
+            echo "No macOS signing certificate configured; skipping codesign."
+            exit 0
+          fi
+
+          cert_path="${RUNNER_TEMP}/switchyard-codesign.p12"
+          keychain_path="${RUNNER_TEMP}/switchyard-codesign.keychain-db"
+
+          printf '%s' "${MACOS_CODESIGN_CERT_P12_BASE64}" | base64 --decode > "${cert_path}"
+          security create-keychain -p "${MACOS_CODESIGN_KEYCHAIN_PASSWORD}" "${keychain_path}"
+          security set-keychain-settings -lut 21600 "${keychain_path}"
+          security unlock-keychain -p "${MACOS_CODESIGN_KEYCHAIN_PASSWORD}" "${keychain_path}"
+          security import "${cert_path}" \
+            -P "${MACOS_CODESIGN_CERT_PASSWORD}" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "${keychain_path}"
+          security list-keychains -d user -s "${keychain_path}" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list \
+            -S apple-tool:,apple: \
+            -s \
+            -k "${MACOS_CODESIGN_KEYCHAIN_PASSWORD}" \
+            "${keychain_path}"
+
+          codesign \
+            --force \
+            --timestamp \
+            --options runtime \
+            --sign "${MACOS_CODESIGN_IDENTITY}" \
+            "${BINARY_PATH}"
+          codesign --verify --verbose "${BINARY_PATH}"
+      - name: Authenticode sign Windows binary
+        if: runner.os == 'Windows'
+        env:
+          BINARY_PATH: target/${{ matrix.rust_target }}/release/switchyard-server.exe
+          WINDOWS_CODESIGN_PFX_BASE64: ${{ secrets.WINDOWS_CODESIGN_PFX_BASE64 }}
+          WINDOWS_CODESIGN_PFX_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_PFX_PASSWORD }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CODESIGN_PFX_BASE64)) {
+            Write-Host "No Windows signing certificate configured; skipping Authenticode signing."
+            exit 0
+          }
+
+          $ErrorActionPreference = "Stop"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "switchyard-codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CODESIGN_PFX_BASE64))
+          $password = ConvertTo-SecureString -String $env:WINDOWS_CODESIGN_PFX_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate `
+            -FilePath $pfxPath `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -Password $password
+          $signtool = Get-ChildItem `
+            "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if ($null -eq $signtool) {
+            throw "signtool.exe was not found"
+          }
+          & $signtool.FullName sign `
+            /fd SHA256 `
+            /td SHA256 `
+            /tr http://timestamp.digicert.com `
+            /sha1 $cert.Thumbprint `
+            $env:BINARY_PATH
+          & $signtool.FullName verify /pa /v $env:BINARY_PATH
+      - name: Package binary archive
+        env:
+          EXE_SUFFIX: ${{ matrix.exe_suffix }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="dev-${GITHUB_SHA::12}"
+          fi
+
+          python scripts/release/package_server_binary.py \
+            --binary "target/${RUST_TARGET}/release/switchyard-server${EXE_SUFFIX}" \
+            --target "${RUST_TARGET}" \
+            --version "${version}" \
+            --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchyard-server-${{ matrix.label }}
+          path: dist/*
+
+  checksums:
+    name: Checksums and detached signatures
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: switchyard-server-*
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum switchyard-server-* > SHA256SUMS
+          cat SHA256SUMS
+      - name: Sign release assets with GPG
+        env:
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${GPG_PRIVATE_KEY}" ]]; then
+            echo "No GPG private key configured; skipping detached signatures."
+            exit 0
+          fi
+
+          export GNUPGHOME="${RUNNER_TEMP}/gnupg"
+          mkdir -p "${GNUPGHOME}"
+          chmod 700 "${GNUPGHOME}"
+          printf '%s' "${GPG_PRIVATE_KEY}" | gpg --batch --import
+
+          while IFS= read -r -d '' asset; do
+            gpg \
+              --batch \
+              --yes \
+              --pinentry-mode loopback \
+              --passphrase "${GPG_PASSPHRASE}" \
+              --armor \
+              --detach-sign \
+              "${asset}"
+          done < <(find dist -maxdepth 1 -type f \
+            \( -name "*.tar.gz" -o -name "*.zip" -o -name "SHA256SUMS" \) \
+            -print0)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switchyard-server-checksums
+          path: |
+            dist/SHA256SUMS
+            dist/*.asc
+
+  release-assets:
+    name: Attach binaries to GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [checksums]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: switchyard-server-*
+          merge-multiple: true
+      - name: List release assets
+        run: ls -l release-assets
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
